@@ -3,6 +3,7 @@ package commands
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io/ioutil"
 	"net/http"
@@ -24,16 +25,23 @@ var LintCommand = cli.Command{
 }
 
 func lint(c *cli.Context) error {
+	jsonOutput := c.GlobalString("format") == "json"
 	if !c.Args().Present() {
-		cli.ShowCommandHelp(c, c.Command.Name)
+		if !jsonOutput {
+			cli.ShowCommandHelp(c, c.Command.Name)
+		}
 		return domain.NewAppError(fmt.Errorf("Please specify Swagger File"),
 			domain.ClientError)
 	}
 
-	formatter, err := formatters.NewFormatter(c.GlobalString("format"))
-	if err != nil {
-		cli.ShowCommandHelp(c, c.Command.Name)
-		return domain.NewAppError(err, domain.ClientError)
+	var formatter formatters.Formatter
+	if !jsonOutput {
+		var err error
+		formatter, err = formatters.NewFormatter(c.GlobalString("format"))
+		if err != nil {
+			cli.ShowCommandHelp(c, c.Command.Name)
+			return domain.NewAppError(err, domain.ClientError)
+		}
 	}
 
 	path := c.Args().First()
@@ -44,21 +52,29 @@ func lint(c *cli.Context) error {
 	skipSslVerification := c.Bool("skip-ssl-verification")
 	requestBuilder := utils.NewRequestBuilder(
 		c.GlobalString("linter-service"), c.GlobalString("token"), c.App)
-	violations, err := doRequest(requestBuilder, data, skipSslVerification)
+	violations, raw, err := doRequest(requestBuilder, data, skipSslVerification)
 	if err != nil {
 		return domain.NewAppError(err, domain.ServerError)
 	}
 
-	var buffer bytes.Buffer
-	resultPrinter := utils.NewResultPrinter(&buffer, formatter)
-	resultPrinter.PrintViolations(violations)
-
-	fmt.Print(buffer.String())
+	if jsonOutput {
+		if _, err := c.App.Writer.Write(raw); err != nil {
+			return domain.NewAppError(err, domain.ClientError)
+		}
+	} else {
+		var buffer bytes.Buffer
+		resultPrinter := utils.NewResultPrinter(&buffer, formatter)
+		resultPrinter.PrintViolations(violations)
+		fmt.Fprint(c.App.Writer, buffer.String())
+	}
 
 	numberOfMustViolations := len(violations.Must())
 	if numberOfMustViolations > 0 {
-		return domain.NewAppError(fmt.Errorf(formatter.FormatErrorMessage("Failing because: %d 'MUST' violation(s) found"),
-			numberOfMustViolations), domain.ValidationError)
+		message := fmt.Sprintf("Failing because: %d 'MUST' violation(s) found", numberOfMustViolations)
+		if !jsonOutput {
+			message = formatter.FormatErrorMessage(message)
+		}
+		return domain.NewAppError(errors.New(message), domain.ValidationError)
 	}
 
 	return nil
@@ -100,38 +116,28 @@ func readRemoteFile(url string) ([]byte, error) {
 	return ioutil.ReadAll(response.Body)
 }
 
-func doRequest(requestBuilder *utils.RequestBuilder, data string, skipSslVerification bool) (*domain.Violations, error) {
+func doRequest(requestBuilder *utils.RequestBuilder, data string, skipSslVerification bool) (*domain.Violations, []byte, error) {
 	var apiViolationsRequest domain.APIViolationsRequest
 	apiViolationsRequest.APIDefinitionString = data
 	requestBody, err := json.MarshalIndent(apiViolationsRequest, "", "  ")
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 
 	request, err := requestBuilder.Build("POST", "/api-violations", bytes.NewBuffer(requestBody))
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 
 	response, err := utils.DoHTTPRequest(request, skipSslVerification)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 
-	if response.StatusCode != 200 {
-		defer response.Body.Close()
-		body, _ := ioutil.ReadAll(response.Body)
-
-		return nil, fmt.Errorf(
-			"Cannot submit file for linting. HTTP Status: %d, Response: %s", response.StatusCode, string(body))
-	}
-
-	decoder := json.NewDecoder(response.Body)
 	var violations domain.Violations
-	err = decoder.Decode(&violations)
+	raw, err := readJSONResponse(response, &violations)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-
-	return &violations, nil
+	return &violations, raw, nil
 }
