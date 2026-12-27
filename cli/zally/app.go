@@ -31,7 +31,7 @@ func CreateApp() *cli.App {
 		},
 		cli.StringFlag{
 			Name:  "format",
-			Usage: "Output format `[pretty|markdown|text]`",
+			Usage: "Output format `[pretty|markdown|text|json]`",
 			Value: "pretty",
 		},
 		cli.BoolFlag{

@@ -7,7 +7,6 @@ import (
 	"io/ioutil"
 	"net/http"
 	"net/http/httptest"
-	"os"
 	"testing"
 
 	"github.com/zalando/zally/cli/zally/utils/formatters"
@@ -70,7 +69,7 @@ func TestFetchRules(t *testing.T) {
 		defer testServer.Close()
 
 		requestBuilder := utils.NewRequestBuilder(testServer.URL, "", app)
-		rules, err := fetchRules(requestBuilder, "", false)
+		rules, _, err := fetchRules(requestBuilder, "", false)
 
 		tests.AssertEquals(t, nil, err)
 		tests.AssertEquals(t, len(rules.Rules), 15)
@@ -90,7 +89,7 @@ func TestFetchRules(t *testing.T) {
 		defer testServer.Close()
 
 		requestBuilder := utils.NewRequestBuilder(testServer.URL, "", app)
-		rules, err := fetchRules(requestBuilder, "", false)
+		rules, _, err := fetchRules(requestBuilder, "", false)
 
 		tests.AssertEquals(t, "Cannot submit file for linting. HTTP Status: 400, Response: Something went wrong", err.Error())
 		tests.AssertEquals(t, (*domain.Rules)(nil), rules)
@@ -164,16 +163,7 @@ func getSupportedRulesContext(url string, ruleType string, format string) *cli.C
 }
 
 func capturePrintRulesOutput(rules *domain.Rules, formatter formatters.Formatter) string {
-	oldStdout := os.Stdout // keep backup of the real stdout
-	reader, writer, _ := os.Pipe()
-	os.Stdout = writer
-
-	printRules(rules, formatter)
-
-	writer.Close()
-	os.Stdout = oldStdout
-
 	var buffer bytes.Buffer
-	io.Copy(&buffer, reader)
+	printRules(&buffer, rules, formatter)
 	return buffer.String()
 }

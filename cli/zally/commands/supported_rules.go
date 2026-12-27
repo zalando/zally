@@ -2,9 +2,8 @@ package commands
 
 import (
 	"bytes"
-	"encoding/json"
 	"fmt"
-	"io/ioutil"
+	"io"
 	"strings"
 
 	"github.com/urfave/cli"
@@ -35,20 +34,30 @@ func listRules(c *cli.Context) error {
 		return domain.NewAppError(err, domain.ClientError)
 	}
 
-	formatter, err := formatters.NewFormatter(c.GlobalString("format"))
-	if err != nil {
-		cli.ShowCommandHelp(c, c.Command.Name)
-		return domain.NewAppError(err, domain.ClientError)
+	jsonOutput := c.GlobalString("format") == "json"
+	var formatter formatters.Formatter
+	if !jsonOutput {
+		formatter, err = formatters.NewFormatter(c.GlobalString("format"))
+		if err != nil {
+			cli.ShowCommandHelp(c, c.Command.Name)
+			return domain.NewAppError(err, domain.ClientError)
+		}
 	}
 
 	requestBuilder := utils.NewRequestBuilder(
 		c.GlobalString("linter-service"), c.GlobalString("token"), c.App)
-	rules, err := fetchRules(requestBuilder, ruleType, c.Bool("skip-ssl-verification"))
+	rules, raw, err := fetchRules(requestBuilder, ruleType, c.Bool("skip-ssl-verification"))
 	if err != nil {
 		return domain.NewAppError(err, domain.ServerError)
 	}
 
-	printRules(rules, formatter)
+	if jsonOutput {
+		if _, err := c.App.Writer.Write(raw); err != nil {
+			return domain.NewAppError(err, domain.ClientError)
+		}
+	} else {
+		printRules(c.App.Writer, rules, formatter)
+	}
 
 	return nil
 }
@@ -66,42 +75,34 @@ func validateType(ruleType string) error {
 	return fmt.Errorf("%s is not supported", ruleType)
 }
 
-func fetchRules(requestBuilder *utils.RequestBuilder, rulesType string, skipSslVerification bool) (*domain.Rules, error) {
+func fetchRules(requestBuilder *utils.RequestBuilder, rulesType string, skipSslVerification bool) (*domain.Rules, []byte, error) {
 	uri := "/supported-rules?is_active=true"
 	if rulesType != "" {
 		uri += "&type=" + rulesType
 	}
 	request, err := requestBuilder.Build("GET", uri, nil)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 
 	response, err := utils.DoHTTPRequest(request, skipSslVerification)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-
-	if response.StatusCode != 200 {
-		defer response.Body.Close()
-		body, _ := ioutil.ReadAll(response.Body)
-
-		return nil, fmt.Errorf(
-			"Cannot submit file for linting. HTTP Status: %d, Response: %s", response.StatusCode, string(body))
-	}
-
-	decoder := json.NewDecoder(response.Body)
 
 	var rules domain.Rules
-	decoder.Decode(&rules)
-
-	return &rules, nil
+	raw, err := readJSONResponse(response, &rules)
+	if err != nil {
+		return nil, nil, err
+	}
+	return &rules, raw, nil
 }
 
-func printRules(rules *domain.Rules, formatter formatters.Formatter) {
+func printRules(writer io.Writer, rules *domain.Rules, formatter formatters.Formatter) {
 	var buffer bytes.Buffer
 
 	resultPrinter := utils.NewResultPrinter(&buffer, formatter)
 	resultPrinter.PrintRules(rules)
 
-	fmt.Print(buffer.String())
+	fmt.Fprint(writer, buffer.String())
 }

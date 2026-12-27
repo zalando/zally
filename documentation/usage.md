@@ -68,4 +68,16 @@ zally \
 
 You can also list supported rules by executing `zally rules`.
 
+For CI pipelines and other automated consumers, use the JSON output format:
+
+```bash
+zally --format json lint api.yaml > report.json
+zally --format json rules > rules.json
+```
+
+The JSON format writes the successful server response unchanged to standard
+output, including fields such as `external_id` and `violations_count`.
+Linting still exits with status 3 if MUST violations are found, but the error
+message is written to standard error so the report remains valid JSON.
+
 See `zally --help` for more information.
